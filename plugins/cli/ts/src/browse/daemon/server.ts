@@ -499,7 +499,7 @@ export class Daemon {
 
   private connectionGone(): boolean {
     const browser = this.state.browser;
-    if (browser !== null && browser.link !== null && browser.link.lost && !browser.closedByUs) this.state.lost = true;
+    if (browser?.link?.lost && !browser.closedByUs) this.state.lost = true;
     return this.state.lost;
   }
 
