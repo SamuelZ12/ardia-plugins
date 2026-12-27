@@ -24,6 +24,7 @@ import { flag } from "../metrics.ts";
 import { parseRef } from "../state/refs.ts";
 import type { Element, Page } from "../state/page.ts";
 import type { Json } from "../state/records.ts";
+import { saveTabDownload } from "../state/tab-downloads.ts";
 import { canUseNativeInput, MAX_CLICK_BATCH_DELAY_MS, MAX_CLICK_BATCH_POINTS, nativeText } from "../state/tabtools.ts";
 import { newTab } from "./core.ts";
 import { isSecret, markSecret } from "../state/secrets.ts";
@@ -970,8 +971,11 @@ export async function waitDownload(ctx: Ctx, trigger: (() => Promise<void>) | nu
   try {
     release = await ctx.state.holdDownloads(folder);
   } catch (error) {
-    if (error instanceof Gated) throw error.during(trigger ? "download" : "wait --download");
-    throw error;
+    if (!(error instanceof Gated)) throw error;
+    const saved = await saveTabDownload(ctx.state, await ctx.state.page(), trigger, destination, folder, timeout);
+    if (saved === null) throw error.during(trigger ? "download" : "wait --download");
+    ctx.state.reportedDownload(saved.guid);
+    return saved.target;
   }
   const seen: { guid?: unknown; name?: string; url?: string } = {};
   let finish: (state: string) => void = () => {};
