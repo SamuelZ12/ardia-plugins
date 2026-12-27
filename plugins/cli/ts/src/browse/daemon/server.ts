@@ -1219,8 +1219,8 @@ export class Daemon {
     let closeAfter = false;
     try {
       if (signal?.aborted) throw new Cancelled();
-      if (this.stopping || this.closing) return this.refuseClosing(options, name);
       if (this.state.lost) return render(options, null, new ConnectionLost(), name);
+      if (this.stopping || this.closing) return this.refuseClosing(options, name);
       const limit = commandLimit(name, words, ctx.timeout);
       if (!primary) return await this.withinLimit(limit, options, name, () => this.answer(ctx, name, words, options));
       this.state.notice = null;
@@ -1252,8 +1252,8 @@ export class Daemon {
 
   private async executeRead(ctx: Ctx, name: string, words: string[], options: Options): Promise<Answer> {
     flag("scheduler_read_lane", true);
-    if (this.stopping || this.closing) return this.refuseClosing(options, name);
     if (this.state.lost) return render(options, null, new ConnectionLost(), name);
+    if (this.stopping || this.closing) return this.refuseClosing(options, name);
     const limit = commandLimit(name, words, ctx.timeout);
     return this.lock.read(() => this.withinLimit(limit, options, name, () => this.answer(ctx, name, words, options)));
   }

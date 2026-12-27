@@ -1,7 +1,11 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { lockHolder, PROGRAM, raw, scratch, until } from "./m3/daemon-helpers.ts";
+import { parseConfig } from "../src/browse/daemon/config.ts";
+import { Daemon } from "../src/browse/daemon/server.ts";
+import { closeFd } from "../src/browse/paths.ts";
+import { dumps } from "../src/json.ts";
+import { config, lockHolder, PROGRAM, quietWatchdog, raw, scratch, until } from "./m3/daemon-helpers.ts";
 
 setDefaultTimeout(60_000);
 const PROGRAMS = [PROGRAM, path.join(path.dirname(PROGRAM), "ardia-core")].filter((file) => fs.existsSync(file));
@@ -75,6 +79,24 @@ function setUp(program: string): { browser: Browser; browse: string; env: Record
   return { browser, browse: found.browse, env, ardia };
 }
 
+test("a command that waited while Ardia quit is told so, even if the daemon already ends", async () => {
+  const found = scratch();
+  cleanups.push(() => found.done());
+  const daemon = quietWatchdog(new Daemon(parseConfig(dumps(config(found.data, "ending"), "spaced"))));
+  cleanups.push(() => {
+    closeFd(daemon.lockFd as number);
+    closeFd(daemon.dirFd);
+  });
+  expect(await daemon.lock.acquire()).toBe(true);
+  const waiting = daemon.execute({ argv: ["open", "https://example.com"], options: { json: true }, cwd: "/", env: {}, stdin: null });
+  await Bun.sleep(50);
+  daemon.state.lost = true;
+  daemon.stopping = true;
+  daemon.lock.release();
+  const [exit, out] = await waiting;
+  expect([exit, JSON.parse(out).code]).toEqual([2, "connection_lost"]);
+});
+
 for (const program of PROGRAMS) {
   const name = path.basename(program);
 
@@ -133,21 +155,29 @@ for (const program of PROGRAMS) {
     const socket = fs.readdirSync(browse).find((file) => file.endsWith(".sock")) as string;
     expect((await ardia("close")).exit).toBe(0);
     const ending = await lockHolder(path.join(browse, socket.replace(/sock$/u, "lock")));
-    const ready = path.join(browse, "..", "ready");
-    const child = Bun.spawn(["/bin/sh", "-c", 'exec "$0" "$@" 3>"$READY"', program, "browse", "--port", String(browser.port), "--session", "relaunch", "batch"], {
-      env: { ...env, READY: ready, ARDIA_TEST_STDIN_READY_FD: "3" },
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const said = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    expect(await until(() => fs.existsSync(ready) && fs.readFileSync(ready, "utf8") === "r", 20_000)).toBe(true);
-    child.stdin.write("tab list\n");
-    await child.stdin.end();
-    await Bun.sleep(1000);
-    expect(child.exitCode).toBeNull();
-    ending.release();
-    expect((await said).join("")).toContain("run-1");
-    expect(await child.exited).toBe(0);
+    let child: Bun.Subprocess<"pipe", "pipe", "pipe"> | null = null;
+    try {
+      const ready = path.join(browse, "..", "ready");
+      child = Bun.spawn(["/bin/sh", "-c", 'exec "$0" "$@" 3>"$READY"', program, "browse", "--port", String(browser.port), "--session", "relaunch", "batch"], {
+        env: { ...env, READY: ready, ARDIA_TEST_STDIN_READY_FD: "3" },
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const said = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      expect(await until(() => fs.existsSync(ready) && fs.readFileSync(ready, "utf8") === "r", 20_000)).toBe(true);
+      child.stdin.write("tab list\n");
+      await child.stdin.end();
+      await Bun.sleep(1000);
+      expect(child.exitCode).toBeNull();
+      ending.release();
+      expect((await said).join("")).toContain("run-1");
+      expect(await child.exited).toBe(0);
+    } finally {
+      ending.release();
+      await ending.exited;
+      child?.kill();
+      await child?.exited;
+    }
   });
 }
