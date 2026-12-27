@@ -83,11 +83,16 @@ async function openIfLive(root: string, key: string): Promise<Link | null> {
 type Start = { root: string; key: string; config: JsonObject; call: Call; signal?: AbortSignal | null };
 
 async function ensureSession(start: Start): Promise<Link> {
-  const live = await openIfLive(start.root, start.key);
-  if (live !== null) return live;
-  if (start.signal?.aborted) throw unreachable("the ardia browse daemon start was cancelled");
   const dir = openBrowseDir(start.root);
   try {
+    const deadline = performance.now() + CONNECT_WAIT_MS;
+    for (;;) {
+      const live = await openIfLive(start.root, start.key);
+      if (live !== null) return live;
+      if (start.signal?.aborted) throw unreachable("the ardia browse daemon start was cancelled");
+      if (!lockHeld(`${start.key}.lock`, dir.fd) || performance.now() > deadline) break;
+      await claimWait(start.signal ?? undefined);
+    }
     const started = performance.now();
     const link = await awaitDaemon(dir.fd, start.key, spawnDaemon(dir.fd, start.key, start.config, process.execPath), () => openIfLive(start.root, start.key), undefined, start.signal ?? null);
     start.call.metrics.set("daemon_spawned", true);
@@ -464,6 +469,7 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
   ]);
   const socket = await ensureSession({ root, key, config, call });
   let answer = await ask(socket, payload, rest, timeout, call, false, line);
+  if (answer.get("not_started") === true) answer = await ask(await ensureSession({ root, key, config, call }), payload, rest, timeout, call, false, line);
   if (pyTruthy(answer.get("busy_elsewhere"))) answer = await readBeside(payload, rest, { root, namespace, keySource, session, timeout, config }, call);
   return withNotice(answer);
 }

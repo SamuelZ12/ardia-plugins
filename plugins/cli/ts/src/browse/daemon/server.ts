@@ -497,14 +497,18 @@ export class Daemon {
     }
   }
 
-  async watchTick(): Promise<void> {
+  private connectionGone(): boolean {
     const browser = this.state.browser;
-    if (browser !== null && browser.link !== null && browser.link.lost && !browser.closedByUs) {
-      this.state.lost = true;
+    if (browser !== null && browser.link !== null && browser.link.lost && !browser.closedByUs) this.state.lost = true;
+    return this.state.lost;
+  }
+
+  async watchTick(): Promise<void> {
+    if (this.connectionGone()) {
       log.info("Ardia closed the connection; this daemon ends");
       return;
     }
-    if (browser === null && this.state.instance !== null && this.pending === 0) {
+    if (this.state.browser === null && this.state.instance !== null && this.pending === 0) {
       let instance: string | null;
       try {
         instance = await this.resolveInstance();
@@ -730,7 +734,7 @@ export class Daemon {
     if (!asJson && metrics !== undefined) err = bareTimeNote(metrics.bareTimes) + err;
     const rawCmd = Array.isArray(request["argv"]) && request["argv"].length > 0 ? String(request["argv"][0]) : "";
     const argv0 = rawCmd !== "" ? canonical(rawCmd) : "";
-    if (isThin && !request["busy_elsewhere"]) {
+    if (isThin && !request["busy_elsewhere"] && !request["not_started"]) {
       let showedRemedy = false;
       if (code !== 0) {
         const shaped = new Map<string, Value>([["exit", BigInt(code)], ["out", out], ["err", err]]);
@@ -775,7 +779,8 @@ export class Daemon {
     if (extra.metrics) fields.push(["metrics", new Map([...extra.metrics].map(([key, value]): [string, Value] => [key, typeof value === "number" ? BigInt(value) : value]))]);
     if (extra.code) fields.push(["code", extra.code]);
     if (extra.failed_step_command) fields.push(["failed_step_command", extra.failed_step_command]);
-    if (request["busy_elsewhere"]) fields.push(["busy_elsewhere", true]);
+    if (request["not_started"]) fields.push(["not_started", true]);
+    if (request["busy_elsewhere"] || (request["not_started"] && isThin && reqId === null)) fields.push(["busy_elsewhere", true]);
     if (metrics?.display && metrics.display.length > 0) fields.push(["display", pyValue(metrics.display)]);
     if (requestOptions["include_active_tab"]) {
       const activeTab = activeTabField(this.state);
@@ -1176,6 +1181,12 @@ export class Daemon {
     const ctx = new Ctx(this.state, options, cwd, record(request["env"]), typeof request["stdin"] === "string" ? request["stdin"] : null, name);
     if (options["no_auto_dialog"]) this.state.autoDialog = false;
     if (options["pin_tab"] !== undefined && options["pin_tab"] !== null) this.state.pinTab = Boolean(options["pin_tab"]);
+    if (name !== "close" && this.connectionGone()) {
+      request["not_started"] = true;
+      this.dropSocket();
+      this.stopNow();
+      return render(options, null, new ConnectionLost(), name);
+    }
     if (this.stopping) return this.refuseClosing(options, name);
     const words = argv.slice(1);
     if (name !== "close" && request["beside_if_busy"] && (this.lock.exclusive || this.lock.holds(SESSION_LANE))) {
