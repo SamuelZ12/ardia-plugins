@@ -1,8 +1,9 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { parseConfig } from "../src/browse/daemon/config.ts";
-import { Daemon } from "../src/browse/daemon/server.ts";
+import { DAEMON_PRODUCERS_PER_LANE, Daemon } from "../src/browse/daemon/server.ts";
 import { closeFd } from "../src/browse/paths.ts";
 import { dumps } from "../src/json.ts";
 import { config, lockHolder, PROGRAM, quietWatchdog, raw, scratch, until } from "./m3/daemon-helpers.ts";
@@ -79,7 +80,9 @@ function setUp(program: string): { browser: Browser; browse: string; env: Record
   return { browser, browse: found.browse, env, ardia };
 }
 
-test("a command that waited while Ardia quit is told so, even if the daemon already ends", async () => {
+const OPEN = { argv: ["open", "https://example.com"], options: { json: true }, cwd: "/", env: {}, stdin: null };
+
+function daemonInTest(): { daemon: Daemon; root: string } {
   const found = scratch();
   cleanups.push(() => found.done());
   const daemon = quietWatchdog(new Daemon(parseConfig(dumps(config(found.data, "ending"), "spaced"))));
@@ -87,14 +90,56 @@ test("a command that waited while Ardia quit is told so, even if the daemon alre
     closeFd(daemon.lockFd as number);
     closeFd(daemon.dirFd);
   });
+  return { daemon, root: found.root };
+}
+
+async function askedWithEverySlotTaken(lost: boolean): Promise<{ daemon: Daemon; answer: Promise<Record<string, unknown> | null> }> {
+  const { daemon, root } = daemonInTest();
+  daemon.producing.other = DAEMON_PRODUCERS_PER_LANE;
+  daemon.state.lost = lost;
+  const file = path.join(root, "d.sock");
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    void daemon.handle(socket);
+  });
+  await new Promise<void>((resolve) => server.listen(file, resolve));
+  cleanups.push(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const answer = raw(file, `${JSON.stringify({ ...OPEN, thin_req_id: "asked" })}\n`, { timeoutMs: 3000 }).then(({ text }) => (text === "" ? null : (JSON.parse(text) as Record<string, unknown>)));
+  return { daemon, answer };
+}
+
+test("a command that waited while Ardia quit is told so, even if the daemon already ends", async () => {
+  const { daemon } = daemonInTest();
   expect(await daemon.lock.acquire()).toBe(true);
-  const waiting = daemon.execute({ argv: ["open", "https://example.com"], options: { json: true }, cwd: "/", env: {}, stdin: null });
+  const waiting = daemon.execute(OPEN);
   await Bun.sleep(50);
   daemon.state.lost = true;
   daemon.stopping = true;
   daemon.lock.release();
   const [exit, out] = await waiting;
   expect([exit, JSON.parse(out).code]).toEqual([2, "connection_lost"]);
+});
+
+test("a command that comes after Ardia quit is sent on at once, even if every slot is taken", async () => {
+  const { daemon, answer } = await askedWithEverySlotTaken(true);
+  expect(await answer).toMatchObject({ exit: 2, code: "connection_lost", not_started: true });
+  expect(daemon.producing.other).toBe(DAEMON_PRODUCERS_PER_LANE);
+});
+
+test("a command that waited for a slot while Ardia quit is told so and isn't sent on", async () => {
+  const { daemon, answer } = await askedWithEverySlotTaken(false);
+  const { outstandingThinIds } = daemon as unknown as { outstandingThinIds: Set<string> };
+  expect(await until(() => outstandingThinIds.has("asked"), 2000, 5)).toBe(true);
+  daemon.state.lost = true;
+  daemon.stopping = true;
+  (daemon as unknown as { leaveDaemonProducer(lane: "other"): void }).leaveDaemonProducer("other");
+  const told = await answer;
+  expect(told).toMatchObject({ exit: 2, code: "connection_lost" });
+  expect(told?.["not_started"]).toBeUndefined();
 });
 
 for (const program of PROGRAMS) {
