@@ -168,6 +168,7 @@ export class Daemon {
   private readonly callerCache = new Map<string, Caller | null>();
   readonly producing: Record<ProducerLane, number> = { read: 0, other: 0, wait: 0 };
   private readonly recordedThinIds = new Map<string, number>();
+  private readonly arrivedTooLate = new WeakSet<Request>();
   private readonly outstandingThinIds = new Set<string>();
   private readonly cancelledThinIds = new Set<string>();
   private lastAutoTouchSec = -1;
@@ -780,7 +781,7 @@ export class Daemon {
     if (extra.code) fields.push(["code", extra.code]);
     if (extra.failed_step_command) fields.push(["failed_step_command", extra.failed_step_command]);
     if (request["not_started"]) fields.push(["not_started", true]);
-    if (request["busy_elsewhere"] || (request["not_started"] && isThin && reqId === null)) fields.push(["busy_elsewhere", true]);
+    if (request["busy_elsewhere"] || (request["not_started"] && isThin)) fields.push(["busy_elsewhere", true]);
     if (metrics?.display && metrics.display.length > 0) fields.push(["display", pyValue(metrics.display)]);
     if (requestOptions["include_active_tab"]) {
       const activeTab = activeTabField(this.state);
@@ -1114,6 +1115,7 @@ export class Daemon {
         return;
       }
       if (tail.length > 0) return;
+      if (this.connectionGone()) this.arrivedTooLate.add(request);
       socket.resume();
       const thinReqId = typeof request["thin_req_id"] === "string" && request["thin_req_id"] !== "" ? request["thin_req_id"] : null;
       if (thinReqId !== null) {
@@ -1181,7 +1183,7 @@ export class Daemon {
     const ctx = new Ctx(this.state, options, cwd, record(request["env"]), typeof request["stdin"] === "string" ? request["stdin"] : null, name);
     if (options["no_auto_dialog"]) this.state.autoDialog = false;
     if (options["pin_tab"] !== undefined && options["pin_tab"] !== null) this.state.pinTab = Boolean(options["pin_tab"]);
-    if (name !== "close" && this.connectionGone()) {
+    if (name !== "close" && this.arrivedTooLate.has(request)) {
       request["not_started"] = true;
       this.dropSocket();
       this.stopNow();
