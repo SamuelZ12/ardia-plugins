@@ -1681,6 +1681,9 @@ When the engine refuses `Browser.setDownloadBehavior`, `download` and `wait --do
 `ardia-browse-download-*` folder beside the destination, `tabs.getInterceptors` says when the file is there, it's moved to the
 path, and the tab gets back the download policy it had. No other tab or profile changes. A download that a new tab or
 popup starts isn't seen, and a second wait on the same tab fails with `download_busy`.
+Like the browser-wide route, it takes the first new download in the tab, whatever started it. If the policy can't be put
+back, the file is still saved, a notice says where the tab's next downloads go, the folder keeps the old policy in
+`.ardia-previous-policy.json`, and the next `download` or `wait --download` in the tab restores it. The same goes for a wait whose process died.
 
 | Command | Needs |
 | --- | --- |

@@ -143,7 +143,7 @@ test("the help says set permission is blocked on purpose, and download only wher
   expect(overview).not.toMatch(/media\|permission/u);
   expect(overview).not.toContain("upload, download,");
   const download = flat(commandHelp("download"));
-  expect(download).toContain("only the current tab's downloads are redirected");
+  expect(download).toContain("only one tab's downloads are redirected");
   expect(download).toContain("An Ardia that can't redirect one tab fails with policy_refused");
   expect(download).not.toContain("Both need Ardia 0.2.49");
   const set = flat(commandHelp("set"));
